@@ -1,0 +1,18 @@
+# Virtual environment
+cvenv/
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Models
+*.pt
+*.h5
+*.tflite
+
+# Logs
+*.log
+
+# OS
+.DS_Store
