@@ -1,4 +1,5 @@
-FROM nvcr.io/nvidia/pytorch:22.11-py3
+# Use standard Python CUDA image instead of NVIDIA's
+FROM pytorch/pytorch:2.1.0-cuda12.1-cudnn8-runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -8,7 +9,9 @@ RUN apt-get update && \
 
 RUN pip install --upgrade pip
 
-RUN pip install openai-whisper fastapi uvicorn python-multipart
+# Fix filelock version conflict, then install faster-whisper
+RUN pip install --no-cache-dir "filelock>=3.9,<3.14" "huggingface_hub>=0.20,<0.25"
+RUN pip install --no-cache-dir faster-whisper fastapi uvicorn python-multipart
 
 WORKDIR /app
 

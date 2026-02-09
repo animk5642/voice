@@ -40,10 +40,10 @@ import sounddevice as sd
 
 SERVER_URL = "http://192.168.200.75:8000/transcribe"
 SAMPLE_RATE = 16000
-CHUNK_DURATION = 4  # Increased to 4 seconds for better accuracy
+CHUNK_DURATION = 5  # 5 seconds for better accuracy with Indian languages
 
 # Audio threshold - higher = less noise, lower = more sensitive
-AUDIO_THRESHOLD = 0.02  # Minimum RMS to send audio (filters silence/noise)
+AUDIO_THRESHOLD = 0.015  # Slightly lower to capture softer speech
 
 # Global state
 audio_queue = queue.Queue()

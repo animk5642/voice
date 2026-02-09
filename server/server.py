@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-server.py - Whisper Speech-to-Text Server (No Translation)
+server.py - Faster Whisper Speech-to-Text Server
 
 Features:
-- Real-time speech recognition
+- Real-time speech recognition (4-8x faster than OpenAI Whisper)
 - Output in SAME language as input (Malayalam, Hindi, English)
-- GPU acceleration with large-v2 model
-- Optimized for accuracy
+- GPU acceleration with large-v3 model
+- Optimized for accuracy and speed
 
 Run with:
   uvicorn server:app --host 0.0.0.0 --port 8000
@@ -14,14 +14,15 @@ Run with:
 
 from fastapi import FastAPI, File, UploadFile, Form
 from fastapi.middleware.cors import CORSMiddleware
-import whisper
+from faster_whisper import WhisperModel
 import torch
 import tempfile
 import shutil
 import os
 import time
+import re
 
-app = FastAPI(title="Whisper Speech-to-Text Server", version="2.0")
+app = FastAPI(title="Faster Whisper Speech-to-Text Server", version="3.0")
 
 # Enable CORS
 app.add_middleware(
@@ -37,18 +38,29 @@ app.add_middleware(
 # =========================
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
+compute_type = "float16" if device == "cuda" else "int8"
+
 print(f"{'='*60}")
-print(f"Whisper Speech-to-Text Server")
+print(f"Faster Whisper Speech-to-Text Server")
 print(f"{'='*60}")
 print(f"Device: {device}")
+print(f"Compute Type: {compute_type}")
 
 if device == "cuda":
     print(f"GPU: {torch.cuda.get_device_name(0)}")
 
-# Load large-v2 for best accuracy with Indian languages
-MODEL_NAME = "large-v2"
+# Load large-v3 for best accuracy with Indian languages
+MODEL_NAME = "large-v3"
 print(f"\nLoading model: {MODEL_NAME}...")
-model = whisper.load_model(MODEL_NAME, device=device)
+
+model = WhisperModel(
+    MODEL_NAME,
+    device=device,
+    compute_type=compute_type,
+    download_root=None,
+    local_files_only=False
+)
+
 print(f"✓ Model loaded!")
 print(f"{'='*60}")
 
@@ -103,11 +115,8 @@ LANGUAGE_CONFIG = {
 # HALLUCINATION FILTER
 # =========================
 
-import re
-
 # Known hallucination patterns from Whisper
 HALLUCINATION_PATTERNS = [
-    # Common English hallucinations
     r"thank you for watching",
     r"thanks for watching",
     r"subscribe to",
@@ -139,30 +148,33 @@ def filter_hallucinations(text: str) -> str:
     if not text:
         return ""
     
-    original = text
+    text_lower = text.lower().strip()
     
-    # Check for hallucination patterns (case insensitive)
-    text_lower = text.lower()
-    for pattern in HALLUCINATION_PATTERNS:
-        if re.search(pattern, text_lower, re.IGNORECASE):
-            print(f"[FILTER] Blocked hallucination pattern: '{pattern}' in '{text}'")
+    # Common hallucination phrases (exact or partial match)
+    hallucination_phrases = [
+        "thank you for watching",
+        "thanks for watching", 
+        "thank you.",
+        "subscribe",
+        "like and subscribe",
+        "see you next time",
+        "hello, hello, hello",
+        "bye bye",
+        "goodbye",
+    ]
+    
+    for phrase in hallucination_phrases:
+        if phrase in text_lower:
+            print(f"[FILTER] Blocked hallucination: '{text}'")
             return ""
     
-    # Filter repeated words/phrases (like "my turf, my turf, my turf")
-    words = text.split()
+    # Check for excessive repetition (same word 4+ times)
+    words = text_lower.split()
     if len(words) >= 4:
-        # Check for same phrase repeated more than twice
-        for i in range(len(words) - 3):
-            phrase = " ".join(words[i:i+2])
-            count = text.lower().count(phrase.lower())
-            if count >= 3:
-                print(f"[FILTER] Blocked repetition: '{phrase}' repeated {count}x")
+        for word in set(words):
+            if len(word) > 2 and words.count(word) >= 4:
+                print(f"[FILTER] Blocked repetition: '{word}' in '{text}'")
                 return ""
-    
-    # Filter if text is too short but has common noise patterns
-    if len(text) < 5 and text.lower() in ["you", "the", "i", "a", "to", "and"]:
-        print(f"[FILTER] Blocked noise word: '{text}'")
-        return ""
     
     return text
 
@@ -197,27 +209,46 @@ async def transcribe(
         print(f"\n{'='*50}")
         print(f"Mode: {language_mode} | Lang: {whisper_lang or 'auto'}")
         
-        # Transcribe with BALANCED settings (not too strict)
-        result = model.transcribe(
+        # Transcribe with Faster Whisper - ANTI-HALLUCINATION SETTINGS
+        segments, info = model.transcribe(
             tmp_path,
             language=whisper_lang,
             task="transcribe",
-            temperature=0.0,                     # Deterministic - no randomness
-            beam_size=5,                         # Good accuracy
-            best_of=5,                           # Multiple samples
-            fp16=(device == "cuda"),             # GPU optimization
-            condition_on_previous_text=False,    # DISABLED - prevents hallucination loops
-            initial_prompt=prompt,               # Help with language recognition
-            verbose=False,
             
-            # BALANCED THRESHOLDS (not too strict)
-            compression_ratio_threshold=2.4,     # Default value
-            logprob_threshold=-1.0,              # DEFAULT - was too strict at -0.3
-            no_speech_threshold=0.6              # DEFAULT - was too strict at 0.4
+            # Beam search
+            beam_size=5,
+            
+            # Temperature - deterministic
+            temperature=0.0,
+            
+            # Prompt for language recognition
+            initial_prompt=prompt if prompt else None,
+            
+            # CRITICAL: Disable context to prevent hallucination loops
+            condition_on_previous_text=False,
+            
+            # Stricter thresholds to reject bad segments
+            compression_ratio_threshold=2.0,   # Reject repetitive outputs
+            log_prob_threshold=-0.5,           # Only high confidence
+            no_speech_threshold=0.5,           # Better silence detection
+            
+            # Disable VAD
+            vad_filter=False,
+            
+            # No word timestamps (simpler)
+            word_timestamps=False,
+            
+            # Hallucination silence threshold
+            hallucination_silence_threshold=0.5,
         )
         
-        text = result.get("text", "").strip()
-        detected_lang = result.get("language", whisper_lang or "unknown")
+        # Collect all segments into text
+        text_parts = []
+        for segment in segments:
+            text_parts.append(segment.text.strip())
+        
+        text = " ".join(text_parts).strip()
+        detected_lang = info.language if info.language else (whisper_lang or "unknown")
         
         # POST-PROCESSING: Filter hallucinations on server side
         text = filter_hallucinations(text)
@@ -225,7 +256,7 @@ async def transcribe(
         processing_time = time.time() - start_time
         
         print(f"Detected: {detected_lang} | Time: {processing_time:.2f}s")
-        print(f"Text: {text[:100]}")
+        print(f"Text: {text[:100] if text else '(empty)'}")
         
         return {
             "text": text,
@@ -261,6 +292,8 @@ async def root():
         "status": "running",
         "model": MODEL_NAME,
         "device": device,
+        "compute_type": compute_type,
+        "engine": "faster-whisper",
         "supported_modes": list(LANGUAGE_CONFIG.keys()),
         "note": "Speech-to-Text - Output in same language as input"
     }
@@ -268,4 +301,4 @@ async def root():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "model_loaded": True, "device": device}
+    return {"status": "healthy", "model_loaded": True, "device": device, "engine": "faster-whisper"}
