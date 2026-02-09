@@ -99,6 +99,73 @@ LANGUAGE_CONFIG = {
     }
 }
 
+# =========================
+# HALLUCINATION FILTER
+# =========================
+
+import re
+
+# Known hallucination patterns from Whisper
+HALLUCINATION_PATTERNS = [
+    # Common English hallucinations
+    r"thank you for watching",
+    r"thanks for watching",
+    r"subscribe to",
+    r"like and subscribe",
+    r"see you next time",
+    r"see you in the next",
+    r"bye bye",
+    r"goodbye",
+    r"the end",
+    r"music playing",
+    r"\[music\]",
+    r"\[applause\]",
+    r"\[laughter\]",
+    r"please subscribe",
+    r"don't forget to",
+    r"if you enjoyed",
+    r"leave a comment",
+    r"share this video",
+    r"click the bell",
+    r"notification",
+    r"my video",
+    r"this video",
+    r"our channel",
+    r"my channel",
+]
+
+def filter_hallucinations(text: str) -> str:
+    """Filter common Whisper hallucinations"""
+    if not text:
+        return ""
+    
+    original = text
+    
+    # Check for hallucination patterns (case insensitive)
+    text_lower = text.lower()
+    for pattern in HALLUCINATION_PATTERNS:
+        if re.search(pattern, text_lower, re.IGNORECASE):
+            print(f"[FILTER] Blocked hallucination pattern: '{pattern}' in '{text}'")
+            return ""
+    
+    # Filter repeated words/phrases (like "my turf, my turf, my turf")
+    words = text.split()
+    if len(words) >= 4:
+        # Check for same phrase repeated more than twice
+        for i in range(len(words) - 3):
+            phrase = " ".join(words[i:i+2])
+            count = text.lower().count(phrase.lower())
+            if count >= 3:
+                print(f"[FILTER] Blocked repetition: '{phrase}' repeated {count}x")
+                return ""
+    
+    # Filter if text is too short but has common noise patterns
+    if len(text) < 5 and text.lower() in ["you", "the", "i", "a", "to", "and"]:
+        print(f"[FILTER] Blocked noise word: '{text}'")
+        return ""
+    
+    return text
+
 
 @app.post("/transcribe")
 async def transcribe(
@@ -130,27 +197,31 @@ async def transcribe(
         print(f"\n{'='*50}")
         print(f"Mode: {language_mode} | Lang: {whisper_lang or 'auto'}")
         
-        # Transcribe with optimized settings for MAXIMUM ACCURACY
+        # Transcribe with BALANCED settings (not too strict)
         result = model.transcribe(
             tmp_path,
             language=whisper_lang,
-            task="transcribe",                   # TRANSCRIBE (not translate!)
-            temperature=0.0,                     # Deterministic output (no randomness)
+            task="transcribe",
+            temperature=0.0,                     # Deterministic - no randomness
             beam_size=5,                         # Good accuracy
             best_of=5,                           # Multiple samples
             fp16=(device == "cuda"),             # GPU optimization
-            condition_on_previous_text=True,     # Better context for continuous speech
+            condition_on_previous_text=False,    # DISABLED - prevents hallucination loops
             initial_prompt=prompt,               # Help with language recognition
             verbose=False,
             
-            # IMPROVED THRESHOLDS FOR ACCURACY
-            compression_ratio_threshold=2.4,     # Filter out bad audio segments
-            logprob_threshold=-0.5,              # STRICTER: Only accept high-confidence words (was -1.0)
-            no_speech_threshold=0.5              # STRICTER: Better silence detection (was 0.6)
+            # BALANCED THRESHOLDS (not too strict)
+            compression_ratio_threshold=2.4,     # Default value
+            logprob_threshold=-1.0,              # DEFAULT - was too strict at -0.3
+            no_speech_threshold=0.6              # DEFAULT - was too strict at 0.4
         )
         
         text = result.get("text", "").strip()
         detected_lang = result.get("language", whisper_lang or "unknown")
+        
+        # POST-PROCESSING: Filter hallucinations on server side
+        text = filter_hallucinations(text)
+        
         processing_time = time.time() - start_time
         
         print(f"Detected: {detected_lang} | Time: {processing_time:.2f}s")
