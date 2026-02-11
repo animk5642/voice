@@ -101,7 +101,7 @@ def send_audio(audio_data, lang_mode):
         with open(path, "rb") as f:
             files = {"file": ("audio.wav", f, "audio/wav")}
             data = {"language_mode": lang_mode}
-            response = requests.post(SERVER_URL, files=files, data=data, timeout=30)
+            response = requests.post(SERVER_URL, files=files, data=data, timeout=60)  # Increased timeout
         
         latency = time.time() - start_time
         

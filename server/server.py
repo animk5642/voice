@@ -49,8 +49,8 @@ print(f"Compute Type: {compute_type}")
 if device == "cuda":
     print(f"GPU: {torch.cuda.get_device_name(0)}")
 
-# Load large-v3 for best accuracy with Indian languages
-MODEL_NAME = "large-v3"
+# Load large-v2 for best accuracy with Indian languages (v2 is more stable than v3)
+MODEL_NAME = "large-v2"
 print(f"\nLoading model: {MODEL_NAME}...")
 
 model = WhisperModel(
@@ -144,36 +144,30 @@ HALLUCINATION_PATTERNS = [
 ]
 
 def filter_hallucinations(text: str) -> str:
-    """Filter common Whisper hallucinations"""
+    """Filter common Whisper hallucinations - English only"""
     if not text:
         return ""
     
-    text_lower = text.lower().strip()
+    # Only filter English hallucinations - don't filter Hindi/Malayalam
+    # Check if text is primarily ASCII (English)
+    if not text.isascii():
+        # Non-ASCII = likely Hindi/Malayalam, don't filter
+        return text
     
-    # Common hallucination phrases (exact or partial match)
-    hallucination_phrases = [
-        "thank you for watching",
-        "thanks for watching", 
-        "thank you.",
-        "subscribe",
-        "like and subscribe",
-        "see you next time",
-        "hello, hello, hello",
-        "bye bye",
-        "goodbye",
-    ]
+    text_lower = text.lower()
     
-    for phrase in hallucination_phrases:
-        if phrase in text_lower:
+    # Check for hallucination patterns (English only)
+    for pattern in HALLUCINATION_PATTERNS:
+        if re.search(pattern, text_lower, re.IGNORECASE):
             print(f"[FILTER] Blocked hallucination: '{text}'")
             return ""
     
-    # Check for excessive repetition (same word 4+ times)
+    # Filter English repetitions only (like "hello hello hello hello")
     words = text_lower.split()
     if len(words) >= 4:
         for word in set(words):
-            if len(word) > 2 and words.count(word) >= 4:
-                print(f"[FILTER] Blocked repetition: '{word}' in '{text}'")
+            if len(word) > 3 and words.count(word) >= 5:  # 5+ repetitions
+                print(f"[FILTER] Blocked English repetition: '{word}'")
                 return ""
     
     return text
@@ -209,37 +203,35 @@ async def transcribe(
         print(f"\n{'='*50}")
         print(f"Mode: {language_mode} | Lang: {whisper_lang or 'auto'}")
         
-        # Transcribe with Faster Whisper - ANTI-HALLUCINATION SETTINGS
+        # Transcribe with Faster Whisper - MATCHING OpenAI Whisper settings
         segments, info = model.transcribe(
             tmp_path,
             language=whisper_lang,
             task="transcribe",
             
-            # Beam search
+            # Match OpenAI Whisper settings exactly
             beam_size=5,
-            
-            # Temperature - deterministic
+            best_of=5,                           # ADDED - was missing!
             temperature=0.0,
             
             # Prompt for language recognition
             initial_prompt=prompt if prompt else None,
             
-            # CRITICAL: Disable context to prevent hallucination loops
+            # Prevent hallucination loops
             condition_on_previous_text=False,
             
-            # Stricter thresholds to reject bad segments
-            compression_ratio_threshold=2.0,   # Reject repetitive outputs
-            log_prob_threshold=-0.5,           # Only high confidence
-            no_speech_threshold=0.5,           # Better silence detection
+            # BALANCED thresholds - same as OpenAI Whisper
+            compression_ratio_threshold=2.4,     # Default (was 2.0 - too strict)
+            log_prob_threshold=-1.0,             # Default (was -0.5 - too strict!)
+            no_speech_threshold=0.6,             # Default (was 0.5)
             
-            # Disable VAD
+            # Disable VAD - let Whisper handle naturally
             vad_filter=False,
             
-            # No word timestamps (simpler)
+            # No word timestamps
             word_timestamps=False,
             
-            # Hallucination silence threshold
-            hallucination_silence_threshold=0.5,
+            # REMOVED hallucination_silence_threshold - it was causing issues
         )
         
         # Collect all segments into text
